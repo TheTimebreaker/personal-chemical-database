@@ -8,7 +8,7 @@ from typing import Literal, cast, override
 import pubchempy
 from packaging.version import Version
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QMouseEvent, QPixmap
+from PySide6.QtGui import QCloseEvent, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -67,12 +67,12 @@ class ClickableLabel(QLabel):
 class MoleculeDataDialog(QDialog):
     def __init__(
         self,
-        parent: QWidget,
         data: MoleculeData | NMRData | None,
         *,
         read_only: bool = False,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(None, Qt.WindowType.Window)
+        self.setWindowModality(Qt.WindowModality.NonModal)
         self.setWindowTitle("Data details")
         self.setMinimumWidth(640)
         form = QFormLayout()
@@ -179,6 +179,7 @@ class AddMolecule(QWidget):
         self.app_window = parent
         self.mode = mode
         self.previous_tab: QWidget | None = None
+        self._data_dialogs: list[MoleculeDataDialog] = []
         self.molecule_uuid: str | None = None
         self.compound_names: list[str] = []
         self._new_compound_names: set[str] = set()
@@ -376,10 +377,34 @@ class AddMolecule(QWidget):
             self._update_compound_names()
 
     def open_data_dialog(self, *, data_uuid: str | None = None) -> None:
-        existing = self.data.get(data_uuid) if data_uuid else None
-        dialog = MoleculeDataDialog(self, existing, read_only=self.viewer_mode)
-        if dialog.exec() != QDialog.DialogCode.Accepted or self.viewer_mode:
+        active_dialog = self.app_window._editing_data_dialog
+        if not self.viewer_mode and active_dialog is not None:
+            active_dialog.raise_()
+            active_dialog.activateWindow()
             return
+
+        existing = self.data.get(data_uuid) if data_uuid else None
+        dialog = MoleculeDataDialog(existing, read_only=self.viewer_mode)
+        dialog.finished.connect(lambda result, active=dialog, key=data_uuid: self._on_data_dialog_finished(active, key, result))
+        self._data_dialogs.append(dialog)
+        if not self.viewer_mode:
+            self.app_window._editing_data_dialog = dialog
+            self.app_window._editing_data_dialog_owner = self
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _on_data_dialog_finished(self, dialog: MoleculeDataDialog, data_uuid: str | None, result: int) -> None:
+        if dialog in self._data_dialogs:
+            self._data_dialogs.remove(dialog)
+        if self.app_window._editing_data_dialog is dialog:
+            self.app_window._editing_data_dialog = None
+            self.app_window._editing_data_dialog_owner = None
+        if result == QDialog.DialogCode.Accepted and not self.viewer_mode:
+            self._apply_data_dialog_values(dialog, data_uuid)
+        dialog.deleteLater()
+
+    def _apply_data_dialog_values(self, dialog: MoleculeDataDialog, data_uuid: str | None) -> None:
         values = dialog.values()
         data_type = cast(DataType, values["Type"])
         if data_type in NMR_TYPES:
@@ -401,6 +426,10 @@ class AddMolecule(QWidget):
             self._deleted_data.discard(data_uuid)
         self.data[data_uuid] = data_record
         self._update_data()
+
+    def _close_data_dialogs(self) -> None:
+        for dialog in tuple(self._data_dialogs):
+            dialog.reject()
 
     def _remove_name(self, name: str) -> None:
         self._deleted_compound_names.add(name)
@@ -485,6 +514,8 @@ class AddMolecule(QWidget):
     def _confirm(self) -> None:
         if self.viewer_mode:
             self._clear()
+            return
+        if not self.app_window._confirm_discard_open_data_dialogs("save this molecule"):
             return
         inchi = self.inchi_edit.text().strip()
         inchikey = self.inchikey_edit.text().strip()
@@ -574,6 +605,7 @@ class AddMolecule(QWidget):
         self.molecule_uuid = None
 
     def _clear(self) -> None:
+        self._close_data_dialogs()
         self._reset_fields()
         self._update_compound_names()
         self._update_data()
@@ -659,6 +691,8 @@ class GUI(QMainWindow):
     def __init__(self, app: QApplication, settings: SettingsModel) -> None:
         super().__init__()
         self.app = app
+        self._editing_data_dialog: MoleculeDataDialog | None = None
+        self._editing_data_dialog_owner: AddMolecule | None = None
         self.setWindowTitle("Personal Chemical Database")
         self.setMinimumSize(800, 520)
         self.resize(1000, 720)
@@ -763,11 +797,52 @@ class GUI(QMainWindow):
 
         self.worker.deleteLater()
 
+    def _confirm_discard_open_data_dialogs(self, action: str, *, owner: AddMolecule | None = None) -> bool:
+        dialog = self._editing_data_dialog
+        if dialog is None or (owner is not None and self._editing_data_dialog_owner is not owner):
+            return True
+
+        message = QMessageBox(self)
+        message.setIcon(QMessageBox.Icon.Warning)
+        message.setWindowTitle("Details window still open")
+        message.setText(f"An editing details window is still open. If you {action}, its unsaved changes will be discarded.")
+        discard_button = message.addButton("Discard changes", QMessageBox.ButtonRole.DestructiveRole)
+        keep_button = message.addButton("Keep editing", QMessageBox.ButtonRole.RejectRole)
+        message.setDefaultButton(keep_button)
+        message.exec()
+        if message.clickedButton() is not discard_button:
+            return False
+
+        dialog.reject()
+        return True
+
+    def _close_all_data_dialogs(self) -> None:
+        editors = [self.add_molecule, *self._temporary_tabs.values()]
+        for editor in editors:
+            editor._close_data_dialogs()
+
+    @override
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if not self._confirm_discard_open_data_dialogs("exit the application"):
+            event.ignore()
+            return
+        self._close_all_data_dialogs()
+        event.accept()
+
     def _open_temporary_tab(self, mode: Literal["edit", "view"], molecule_uuid: str) -> None:
         tab = self._temporary_tabs.get(mode)
         if tab is None:
             tab = AddMolecule(self, mode=mode)
             self._temporary_tabs[mode] = tab
+        elif tab is self._editing_data_dialog_owner:
+            if tab.molecule_uuid == molecule_uuid:
+                self.tabs.setCurrentWidget(tab)
+                if self._editing_data_dialog is not None:
+                    self._editing_data_dialog.raise_()
+                    self._editing_data_dialog.activateWindow()
+                return
+            if not self._confirm_discard_open_data_dialogs("open a different molecule", owner=tab):
+                return
         tab.previous_tab = self.browse_tab
         tab._load_molecule(molecule_uuid)
         title = "Edit Molecule" if mode == "edit" else "View Molecule"
@@ -777,6 +852,7 @@ class GUI(QMainWindow):
         self.tabs.setCurrentWidget(tab)
 
     def _close_temporary_tab(self, tab: AddMolecule) -> None:
+        tab._close_data_dialogs()
         index = self.tabs.indexOf(tab)
         if index >= 0:
             self.tabs.removeTab(index)
