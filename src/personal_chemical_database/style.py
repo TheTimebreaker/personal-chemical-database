@@ -18,10 +18,18 @@ def configure_app_style(app: QApplication, settings: SettingsModel) -> None:
         hints.unsetColorScheme()
 
 
-def configure_rdkit_style(drawer: rdMolDraw2D.MolDraw2DCairo, settings: SettingsModel) -> rdMolDraw2D.MolDraw2DCairo:
+def configure_rdkit_style(app: QApplication, drawer: rdMolDraw2D.MolDraw2DCairo, settings: SettingsModel) -> rdMolDraw2D.MolDraw2DCairo:
     theme = settings.theme
     draw_options = drawer.drawOptions()
     draw_options.clearBackground = False  # type: ignore # transparent background
+
+    if theme == Theme.SYSTEM:
+        color_scheme = app.styleHints().colorScheme()
+        if color_scheme == Qt.ColorScheme.Light:
+            theme = Theme.LIGHT
+        elif color_scheme == Qt.ColorScheme.Dark:
+            theme = Theme.DARK
+
     if theme == Theme.LIGHT:
         pass
     elif theme == Theme.DARK:
@@ -32,7 +40,5 @@ def configure_rdkit_style(drawer: rdMolDraw2D.MolDraw2DCairo, settings: Settings
                 8: (1.00, 0.40, 0.45),
             }
         )
-    elif theme == Theme.SYSTEM:
-        ...
 
     return drawer
