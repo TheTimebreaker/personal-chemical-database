@@ -33,12 +33,14 @@ def configure_rdkit_style(app: QApplication, drawer: rdMolDraw2D.MolDraw2DCairo,
     if theme == Theme.LIGHT:
         pass
     elif theme == Theme.DARK:
-        draw_options.setAtomPalette(
+        gray = (0.92, 0.92, 0.92)
+        palette = {atomic_num: gray for atomic_num in range(1, 200)}  # set GRAY as default color for all elements
+        palette.update(
             {
-                6: (0.92, 0.92, 0.92),
                 7: (0.35, 0.65, 1.00),
                 8: (1.00, 0.40, 0.45),
             }
         )
+        draw_options.setAtomPalette(palette)
 
     return drawer
