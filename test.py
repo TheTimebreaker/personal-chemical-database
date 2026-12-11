@@ -19,24 +19,34 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from io import BytesIO
 from rdkit import Chem
-from rdkit.Chem import Draw
+from rdkit.Chem.Draw import rdMolDraw2D
 
 app = QApplication()
 
-smiles = "CC#N"
+smiles = "CC#N"  # acetonitrile
+smiles = "COc1cc(OC)c(C(=O)Cl)c(OC)c1"
 if not smiles:
     exit(1)
 molecule = Chem.MolFromSmiles(smiles)
 if molecule is None:
     QMessageBox.warning(app, "Invalid structure", "The SMILES value could not be rendered.")
     exit(1)
-image = Draw.MolToImage(molecule, size=(600, 600))
-buffer = BytesIO()
-image.save(buffer, format="PNG")
+drawer = rdMolDraw2D.MolDraw2DCairo(600, 600)
+draw_options = drawer.drawOptions()
+draw_options.clearBackground = False
+# draw_options.setBackgroundColour((0.12, 0.12, 0.14))
+draw_options.setAtomPalette(
+    {
+        6: (0.92, 0.92, 0.92),
+        7: (0.35, 0.65, 1.00),
+        8: (1.00, 0.40, 0.45),
+    }
+)
+drawer.DrawMolecule(molecule)
+drawer.FinishDrawing()
 pixmap = QPixmap()
-pixmap.loadFromData(buffer.getvalue())
+pixmap.loadFromData(drawer.GetDrawingText())
 dialog = QDialog()
 dialog.setWindowTitle("LEWIS structure")
 layout = QVBoxLayout(dialog)
