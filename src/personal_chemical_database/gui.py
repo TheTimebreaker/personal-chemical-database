@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from io import BytesIO
 from typing import Literal, cast, override
 
 import pubchempy
@@ -29,13 +28,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from rdkit import Chem
-from rdkit.Chem import Draw
+from rdkit.Chem.Draw import rdMolDraw2D
 
 from .__version__ import __version__
 from .config import SettingsModel, Theme, save_config
 from .database import Database, Molecule, MoleculeData, NMRData, generate_molecule_data, get_display_name
 from .get_latest_release import Release, get_latest_release
-from .style import configure_app_style
+from .style import configure_app_style, configure_rdkit_style
 
 DataType = Literal["1H NMR", "13C NMR", "19F NMR", "31P NMR", "IR", "Mass", "boiling point", "melting point", "color"]
 NMRType = Literal["1H NMR", "13C NMR", "19F NMR", "31P NMR"]
@@ -463,17 +462,20 @@ class AddMolecule(QWidget):
         if molecule is None:
             QMessageBox.warning(self, "Invalid structure", "The SMILES value could not be rendered.")
             return
-        image = Draw.MolToImage(molecule, size=(600, 600))
-        buffer = BytesIO()
-        image.save(buffer, format="PNG")
+
+        drawer = rdMolDraw2D.MolDraw2DCairo(600, 600)
+        drawer = configure_rdkit_style(self.app_window.app, drawer, self.app_window.settings)
+        drawer.DrawMolecule(molecule)
+        drawer.FinishDrawing()
         pixmap = QPixmap()
-        pixmap.loadFromData(buffer.getvalue())
-        dialog = QDialog(self)
+        pixmap.loadFromData(drawer.GetDrawingText())
+        dialog = QDialog()
         dialog.setWindowTitle("LEWIS structure")
         layout = QVBoxLayout(dialog)
         image_label = QLabel()
         image_label.setPixmap(pixmap)
         layout.addWidget(image_label)
+
         dialog.exec()
 
     def _autofill(self) -> None:
@@ -582,12 +584,12 @@ class AddMolecule(QWidget):
         self._update_compound_names()
         self._update_data()
         if self.viewer_mode:
-            molecule_image = Draw.MolToImage(Chem.MolFromSmiles(molecule["smiles"]), size=(180, 180))
-            buffer = BytesIO()
-            molecule_image.save(buffer, format="PNG")
-            self.structure_label.setPixmap(QPixmap())
+            drawer = rdMolDraw2D.MolDraw2DCairo(180, 180)
+            drawer = configure_rdkit_style(self.app_window.app, drawer, self.app_window.settings)
+            drawer.DrawMolecule(Chem.MolFromSmiles(molecule["smiles"]))
+            drawer.FinishDrawing()
             pixmap = QPixmap()
-            pixmap.loadFromData(buffer.getvalue())
+            pixmap.loadFromData(drawer.GetDrawingText())
             self.structure_label.setPixmap(pixmap)
 
     def _reset_fields(self) -> None:
